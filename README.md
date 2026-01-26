@@ -169,3 +169,13 @@ make
 make run IFACE=enp94s0f0
 
 ```
+
+delete hooks
+```
+sudo tc filter del dev enp94s0f0 ingress prio 1 handle 1 bpf 2>/dev/null; \
+sudo tc filter del dev enp94s0f0 egress  prio 1 handle 1 bpf 2>/dev/null; \
+sudo tc qdisc del dev enp94s0f0 clsact 2>/dev/null || true
+
+```
+
+

@@ -284,13 +284,13 @@ static __always_inline int mark_ipv4_dscp(struct __sk_buff *skb, __u32 rule_id)
 #define DEFAULT_RULE_ID 1
 
 SEC("tc/ingress")
-int ipv4_dscp_ingress(struct __sk_buff *skb)
+int kredator_ingress(struct __sk_buff *skb)
 {
     return mark_ipv4_dscp(skb, DEFAULT_RULE_ID);
 }
 
 SEC("tc/egress")
-int ipv4_dscp_egress(struct __sk_buff *skb)
+int kredator_egress(struct __sk_buff *skb)
 {
     return mark_ipv4_dscp(skb, DEFAULT_RULE_ID);
 }

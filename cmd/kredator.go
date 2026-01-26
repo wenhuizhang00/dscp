@@ -2,10 +2,10 @@
 //
 // kredator DSCP tc agent (single Go file) WITHOUT libbpfgo.
 // We only use:
-//   - github.com/cilium/ebpf   (pure-Go ELF loader + map/program FDs + pin map)
+//   - github.com/cilium/ebpf        (pure-Go ELF loader + map/program FDs + pin map)
 //   - github.com/vishvananda/netlink (tc clsact + bpf filter attach)
 //
-// This avoids depending on the system libbpf version entirely.
+// This avoids depending on the host libbpf version entirely.
 //
 // Defaults (no flags needed for these):
 //   - BPF object:  ./kredator.bpf.o
@@ -15,6 +15,22 @@
 //
 // Typical usage:
 //   sudo ./kredator -attach -iface eth0
+//
+// Behavior summary:
+//   1) Ensure bpffs exists (/sys/fs/bpf).
+//   2) Ensure cfg_map is available at /sys/fs/bpf/cfg_map:
+//        - If already pinned: open pinned map.
+//        - Else: load ELF, create cfg_map, pin it.
+//   3) Parse ./nano_rules.json and write cfg_map entries:
+//        cfg_map[ruleID] = { window_n=100, dscp_p/d/b, w_p/d/b }.
+//   4) If -attach is set, attach tc ingress+egress programs.
+//
+// Important detail (avoids your earlier SIGSEGV):
+//   - If cfg_map is already pinned, we can update it without loading any programs.
+//   - But attaching requires program FDs. So when cfg_map is pinned AND -attach is
+//     requested, we load the ELF once to get program FDs. We also REUSE the pinned
+//     cfg_map via MapReplacements so the programs reference the already-pinned map.
+
 package main
 
 import (
@@ -41,17 +57,16 @@ const (
 	defaultCfgPin  = "/sys/fs/bpf/cfg_map"
 	defaultWindowN = 100
 
-	// These must match section names in kredator.bpf.o
-	// If your BPF C uses SEC("tc/ingress") and SEC("tc/egress") then the function
-	// names are typically the program names inside the ELF.
-	progIngressName = "ipv4_dscp_ingress"
-	progEgressName  = "ipv4_dscp_egress"
+	// Program names inside kredator.bpf.o (must match ELF symbols).
+	progIngressName = "kredator_ingress"
+	progEgressName  = "kredator_egress"
 
-	// tc slot identity (idempotent replace)
+	// tc slot identity (idempotent replace). If you run multiple instances,
+	// fixed slots can cause ownership issues (old instance deletes/replaces new).
 	tcPrio   = 1
 	tcHandle = 1
 
-	// ETH_P_ALL = 0x0003
+	// ETH_P_ALL = 0x0003 (for tc BPF filter protocol field).
 	ethPAll = 0x0003
 )
 
@@ -79,6 +94,7 @@ type DSCPItem struct {
 // cfg_map value layout (MUST match BPF struct exactly)
 ////////////////////////////////////////////////////////////////////////////////
 
+// Must match BPF side struct layout exactly (including padding).
 type DSCPConfig struct {
 	WindowN     uint32
 	DSCPPremium uint8
@@ -125,8 +141,8 @@ func buildCfg(rule Rule) (DSCPConfig, error) {
 	}
 
 	for name, v := range map[string]uint8{
-		"premium": cfg.DSCPPremium,
-		"default": cfg.DSCPDefault,
+		"premium":    cfg.DSCPPremium,
+		"default":    cfg.DSCPDefault,
 		"bestEffort": cfg.DSCPBest,
 	} {
 		if v > 63 {
@@ -154,40 +170,87 @@ func ensureBPFFS() error {
 ////////////////////////////////////////////////////////////////////////////////
 
 // bpfObjects holds the specific map/progs we care about.
-// Names must match the ELF object.
+// These tags MUST match object names in kredator.bpf.o.
 type bpfObjects struct {
 	CfgMap *ebpf.Map `ebpf:"cfg_map"`
 
-	Ingress *ebpf.Program `ebpf:"ipv4_dscp_ingress"`
-	Egress  *ebpf.Program `ebpf:"ipv4_dscp_egress"`
+	Ingress *ebpf.Program `ebpf:"kredator_ingress"`
+	Egress  *ebpf.Program `ebpf:"kredator_egress"`
 }
 
-// ensurePinnedCfgMapNoLibbpf:
+// ensurePinnedCfgAndMaybePrograms:
 //
-// If /sys/fs/bpf/cfg_map exists:
-//   - Open the pinned map and return it.
+// Returns:
+//   cfgMap:     usable cfg_map handle (pinned map if present, otherwise newly created + pinned)
+//   ingProg/egrProg: program handles if needPrograms==true, else nil
+//   cleanup:    must be deferred by caller
 //
-// If it does not exist:
-//   - Load kredator.bpf.o using cilium/ebpf
-//   - Extract cfg_map
-//   - Pin cfg_map to /sys/fs/bpf/cfg_map
-//   - Return the pinned map
-//
-// Note: We optionally keep program FDs too if attach=true.
-//       cilium/ebpf can load both maps and programs from the ELF.
-func ensurePinnedCfgMapNoLibbpf(objPath, cfgPinPath string, needPrograms bool) (*ebpf.Map, *ebpf.Program, *ebpf.Program, func(), error) {
-	// Cleanup function for loaded objects (only used if we load the ELF).
+// Key behaviors:
+//   - If cfg_map is already pinned:
+//       - Always open pinned map.
+//       - If needPrograms==true: load ELF programs and reuse pinned cfg_map via MapReplacements.
+//   - If cfg_map is not pinned:
+//       - Load ELF (maps+progs), pin cfg_map, return it.
+//       - If needPrograms==false: close programs immediately.
+func ensurePinnedCfgAndMaybePrograms(objPath, cfgPinPath string, needPrograms bool) (*ebpf.Map, *ebpf.Program, *ebpf.Program, func(), error) {
+	// Default no-op cleanup.
 	cleanup := func() {}
 
-	// If pinned map exists, open it and return.
+	// Case A: cfg_map already pinned.
 	if _, err := os.Stat(cfgPinPath); err == nil {
-		m, err := ebpf.LoadPinnedMap(cfgPinPath, nil)
+		pinnedMap, err := ebpf.LoadPinnedMap(cfgPinPath, nil)
 		if err != nil {
 			return nil, nil, nil, cleanup, fmt.Errorf("LoadPinnedMap(%s): %w", cfgPinPath, err)
 		}
-		return m, nil, nil, func() { m.Close() }, nil
+
+		// If caller doesn't need program FDs, we're done.
+		if !needPrograms {
+			return pinnedMap, nil, nil, func() { pinnedMap.Close() }, nil
+		}
+
+		// Need programs: load ELF, but replace "cfg_map" with the pinned map so
+		// programs reference the already-pinned cfg_map (no duplicate map creation).
+		spec, err := ebpf.LoadCollectionSpec(objPath)
+		if err != nil {
+			pinnedMap.Close()
+			return nil, nil, nil, cleanup, fmt.Errorf("LoadCollectionSpec(%s): %w", objPath, err)
+		}
+
+		var objs bpfObjects
+		opts := &ebpf.CollectionOptions{
+			MapReplacements: map[string]*ebpf.Map{
+				"cfg_map": pinnedMap,
+			},
+		}
+		if err := spec.LoadAndAssign(&objs, opts); err != nil {
+			pinnedMap.Close()
+			return nil, nil, nil, cleanup, fmt.Errorf("LoadAndAssign (with MapReplacements): %w", err)
+		}
+
+		// Cleanup: close programs + pinned map.
+		cleanup = func() {
+			if objs.Ingress != nil {
+				objs.Ingress.Close()
+			}
+			if objs.Egress != nil {
+				objs.Egress.Close()
+			}
+			// objs.CfgMap is typically the replacement; close once via pinnedMap.
+			pinnedMap.Close()
+		}
+
+		if objs.Ingress == nil || objs.Egress == nil {
+			cleanup()
+			return nil, nil, nil, func() {}, fmt.Errorf(
+				"ingress/egress program not found in ELF (expected %q and %q)",
+				progIngressName, progEgressName,
+			)
+		}
+
+		return pinnedMap, objs.Ingress, objs.Egress, cleanup, nil
 	}
 
+	// Case B: cfg_map not pinned yet -> load ELF, pin cfg_map.
 	spec, err := ebpf.LoadCollectionSpec(objPath)
 	if err != nil {
 		return nil, nil, nil, cleanup, fmt.Errorf("LoadCollectionSpec(%s): %w", objPath, err)
@@ -199,7 +262,7 @@ func ensurePinnedCfgMapNoLibbpf(objPath, cfgPinPath string, needPrograms bool) (
 		return nil, nil, nil, cleanup, fmt.Errorf("LoadAndAssign: %w", err)
 	}
 
-	// If we loaded the ELF, we must close objects later.
+	// Cleanup for this path: close everything we loaded.
 	cleanup = func() {
 		if objs.Ingress != nil {
 			objs.Ingress.Close()
@@ -226,11 +289,10 @@ func ensurePinnedCfgMapNoLibbpf(objPath, cfgPinPath string, needPrograms bool) (
 		cleanup()
 		return nil, nil, nil, func() {}, fmt.Errorf("Pin(%s): %w", cfgPinPath, err)
 	}
-
 	fmt.Printf("pinned cfg_map at %s (created from %s)\n", cfgPinPath, objPath)
 
 	if !needPrograms {
-		// Caller only needs the map. Return map; close programs now.
+		// Caller only needs the map; close programs right away.
 		if objs.Ingress != nil {
 			objs.Ingress.Close()
 			objs.Ingress = nil
@@ -242,11 +304,14 @@ func ensurePinnedCfgMapNoLibbpf(objPath, cfgPinPath string, needPrograms bool) (
 		return objs.CfgMap, nil, nil, cleanup, nil
 	}
 
-	// Attach requested: keep programs open and return them.
 	if objs.Ingress == nil || objs.Egress == nil {
 		cleanup()
-		return nil, nil, nil, func() {}, errors.New("ingress/egress program not found in ELF (check progIngressName/progEgressName)")
+		return nil, nil, nil, func() {}, fmt.Errorf(
+			"ingress/egress program not found in ELF (expected %q and %q)",
+			progIngressName, progEgressName,
+		)
 	}
+
 	return objs.CfgMap, objs.Ingress, objs.Egress, cleanup, nil
 }
 
@@ -293,6 +358,7 @@ func pushConfigs(cfgMap *ebpf.Map, rulesPath string) error {
 			cfg.WPremium, cfg.WDefault, cfg.WBest,
 		)
 	}
+
 	return nil
 }
 
@@ -309,6 +375,7 @@ func ensureClsact(link netlink.Link) error {
 		},
 		QdiscType: "clsact",
 	}
+
 	if err := netlink.QdiscAdd(q); err != nil {
 		if strings.Contains(err.Error(), "file exists") {
 			return nil
@@ -325,7 +392,7 @@ func attachTC(linkObj netlink.Link, parent uint32, progFD int, prio uint16, hand
 			Parent:    parent,
 			Priority:  prio,
 			Handle:    handle,
-			Protocol:  uint16(ethPAll), // ETH_P_ALL
+			Protocol:  uint16(ethPAll),
 		},
 		Fd:           progFD,
 		Name:         name,
@@ -338,6 +405,11 @@ func attachTC(linkObj netlink.Link, parent uint32, progFD int, prio uint16, hand
 }
 
 func attachPrograms(iface string, ingressProg, egressProg *ebpf.Program) error {
+	// Hard guard: never crash on nil programs.
+	if ingressProg == nil || egressProg == nil {
+		return fmt.Errorf("nil program: ingress=%v egress=%v (check ELF program names)", ingressProg, egressProg)
+	}
+
 	if _, err := net.InterfaceByName(iface); err != nil {
 		return err
 	}
@@ -386,9 +458,8 @@ func main() {
 		panic(fmt.Errorf("default rules file missing: %s (%w)", rulesPath, err))
 	}
 
-	// Ensure cfg_map is pinned; load ELF only if needed.
-	// If -attach is requested and cfg_map wasn't pinned, we also keep program FDs.
-	cfgMap, ingProg, egrProg, cleanup, err := ensurePinnedCfgMapNoLibbpf(objPath, cfgPinPath, *attach)
+	// Ensure cfg_map exists/pinned; load programs only if -attach requested.
+	cfgMap, ingProg, egrProg, cleanup, err := ensurePinnedCfgAndMaybePrograms(objPath, cfgPinPath, *attach)
 	if err != nil {
 		panic(err)
 	}
@@ -404,18 +475,6 @@ func main() {
 		if *iface == "" {
 			panic("when -attach is set, -iface is required (e.g. -iface eth0)")
 		}
-
-		// If cfg_map was already pinned, ensurePinnedCfgMapNoLibbpf returned ingProg/egrProg nil.
-		// In that case we must load the ELF once to get program FDs for attaching.
-		if ingProg == nil || egrProg == nil {
-			_, ing, egr, tmpCleanup, err := ensurePinnedCfgMapNoLibbpf(objPath, cfgPinPath, true)
-			if err != nil {
-				panic(err)
-			}
-			defer tmpCleanup()
-			ingProg, egrProg = ing, egr
-		}
-
 		if err := attachPrograms(*iface, ingProg, egrProg); err != nil {
 			panic(err)
 		}
