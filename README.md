@@ -178,4 +178,71 @@ sudo tc qdisc del dev enp94s0f0 clsact 2>/dev/null || true
 
 ```
 
+test and print
+```
+sudo stdbuf -oL tcpdump -l -i enp94s0f0 -vv -nn 'ip and (icmp or udp or tcp)' 2>/dev/null \
+| awk -v WIN=5 -v STEP=1 '
+# Extract tos hex (e.g. 0x20) from lines like:
+#   IP (tos 0x20, ttl 64, ...)
+function parse_tos(line,   m) {
+  if (match(line, /tos 0x[0-9a-fA-F]+/, m)) {
+    return substr(m[0], 5)   # drop "tos "
+  }
+  return ""
+}
 
+# Sum the last WIN seconds (inclusive of current second)
+function sum_last(now, key,   i, s, v) {
+  s = 0
+  for (i = now-WIN+1; i <= now; i++) {
+    v = c[key SUBSEP i] + 0
+    s += v
+  }
+  return s
+}
+
+# Garbage collect buckets older than WIN to keep memory bounded
+function gc(now,   k, parts, ts) {
+  for (k in c) {
+    split(k, parts, SUBSEP)
+    ts = parts[2]
+    if (ts < now-WIN-2) delete c[k]
+  }
+}
+
+BEGIN {
+  last_print = systime()
+  print "rolling tos dist: window=" WIN "s, print_every=" STEP "s"
+}
+
+{
+  tos = parse_tos($0)
+  if (tos != "") {
+    t = systime()
+    c[tos, t]++
+  }
+
+  now = systime()
+  if (now - last_print >= STEP) {
+    t80 = sum_last(now, "0x80")
+    t00 = sum_last(now, "0x00")
+    t20 = sum_last(now, "0x20")
+    tot = t80 + t00 + t20
+
+    if (tot > 0) {
+      printf("tos dist (last %ds): total=%d  0x80=%d(%.1f%%)  0x00=%d(%.1f%%)  0x20=%d(%.1f%%)\n",
+        WIN, tot,
+        t80, 100*t80/tot,
+        t00, 100*t00/tot,
+        t20, 100*t20/tot)
+    } else {
+      printf("tos dist (last %ds): total=0\n", WIN)
+    }
+
+    gc(now)
+    last_print = now
+  }
+}
+'
+
+```
