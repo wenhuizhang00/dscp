@@ -160,3 +160,12 @@ tcpdump: listening on veth2, link-type EN10MB (Ethernet), snapshot length 262144
 04:03:23.966884 IP6 (class 0x28, flowlabel 0x06c51, hlim 64, next-header ICMPv6 (58) payload length: 64) fc00::2 > fc00::1: [icmp6 sum ok] ICMP6, echo reply, id 5902, seq 4
 
 ```
+
+# Kredator
+
+```
+make
+
+make run IFACE=enp94s0f0
+
+```

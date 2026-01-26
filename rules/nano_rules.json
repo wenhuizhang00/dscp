@@ -1,0 +1,24 @@
+{
+  "nano_rules": [
+    {
+      "ruleID": 1,
+      "dscp_enabled": true,
+      "nano_enabled": false,
+      "negate": 0,
+      "direction": 0,
+      "name": "svc dns default dscp policy",
+      "srcService": { "type": "container_image", "value": "svc-a:latest" },
+      "dstService": { "type": "container_image", "value": "null" },
+      "nano_segmentation": {
+        "tcp": { "dstPortAlert": [], "dstPortBlock": [] },
+        "udp": { "dstPortAlert": [], "dstPortBlock": [] }
+      },
+      "dscp": [
+        { "name": "premium", "dscp": 32, "value": 50 },
+        { "name": "default", "dscp": 0, "value": 30 },
+        { "name": "bestEffort", "dscp": 8, "value": 20 }
+      ]
+    }
+  ]
+}
+
