@@ -175,7 +175,7 @@ static __always_inline int mark_ipv4_dscp(struct __sk_buff *skb, __u32 rule_id)
     // At minimum: Ethernet + 20B IPv4.
     int min_needed = (int)sizeof(struct ethhdr) + (int)sizeof(struct iphdr);
     if (bpf_skb_pull_data(skb, min_needed) < 0)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     void *data     = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;
@@ -185,27 +185,27 @@ static __always_inline int mark_ipv4_dscp(struct __sk_buff *skb, __u32 rule_id)
     // Ethernet header
     struct ethhdr *eth = data;
     if ((void *)(eth + 1) > data_end)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
     off += sizeof(*eth);
 
     __be16 proto = eth->h_proto;
 
     // Only IPv4
     if (proto != bpf_htons(ETH_P_IP))
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     // Minimal IPv4 header
     struct iphdr *iph = (void *)((char *)data + off);
     if ((void *)(iph + 1) > data_end)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     if (iph->version != 4)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     // IHL is in 32-bit words, must be >= 5 (20 bytes).
     __u32 ihl = (__u32)iph->ihl;
     if (ihl < 5)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     __u32 ip_hdr_len = ihl * 4;
 
@@ -213,34 +213,34 @@ static __always_inline int mark_ipv4_dscp(struct __sk_buff *skb, __u32 rule_id)
     // If not, pull more and re-parse pointers (pull may move data).
     if ((void *)((char *)iph + ip_hdr_len) > data_end) {
         if (bpf_skb_pull_data(skb, (int)(off + ip_hdr_len)) < 0)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         data     = (void *)(long)skb->data;
         data_end = (void *)(long)skb->data_end;
 
         eth = data;
         if ((void *)(eth + 1) > data_end)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         __u64 off2 = sizeof(*eth);
         proto = eth->h_proto;
 
 
         if (proto != bpf_htons(ETH_P_IP))
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         off = off2;
         iph = (void *)((char *)data + off);
         if ((void *)(iph + 1) > data_end)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         ihl = (__u32)iph->ihl;
         if (ihl < 5)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
 
         ip_hdr_len = ihl * 4;
         if ((void *)((char *)iph + ip_hdr_len) > data_end)
-            return TC_ACT_OK;
+            return TC_ACT_UNSPEC;
     }
 
     // Read old DS field (DSCP+ECN).
@@ -256,7 +256,7 @@ static __always_inline int mark_ipv4_dscp(struct __sk_buff *skb, __u32 rule_id)
     __u8 new_tos = (new_dscp << 2) | ecn;
 
     if (new_tos == old_tos)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     // Incremental checksum update:
     // IPv4 header checksum includes the entire header, but we only changed TOS.
@@ -270,13 +270,13 @@ static __always_inline int mark_ipv4_dscp(struct __sk_buff *skb, __u32 rule_id)
     // Write new TOS into skb (safe write helper).
     __u32 tos_off = (__u32)(off + offsetof(struct iphdr, tos));
     if (bpf_skb_store_bytes(skb, tos_off, &new_tos, sizeof(new_tos), 0) < 0)
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
 
     // Update IPv4 header checksum in-place based on the 16-bit change.
     __u32 csum_off = (__u32)(off + offsetof(struct iphdr, check));
     bpf_l3_csum_replace(skb, csum_off, old_word0, new_word0, sizeof(__be16));
 
-    return TC_ACT_OK;
+    return TC_ACT_UNSPEC;
 }
 
 // Default rule used by this example. Userspace should populate cfg_map[1].
