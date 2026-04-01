@@ -246,3 +246,34 @@ BEGIN {
 '
 
 ```
+
+result
+```
+rolling tos dist: window=5s, print_every=1s
+tos dist (last 5s): total=1  0x80=1(100.0%)  0x00=0(0.0%)  0x20=0(0.0%)
+tos dist (last 5s): total=6  0x80=3(50.0%)  0x00=0(0.0%)  0x20=3(50.0%)
+tos dist (last 5s): total=24  0x80=15(62.5%)  0x00=0(0.0%)  0x20=9(37.5%)
+tos dist (last 5s): total=54  0x80=26(48.1%)  0x00=0(0.0%)  0x20=28(51.9%)
+tos dist (last 5s): total=60  0x80=30(50.0%)  0x00=0(0.0%)  0x20=30(50.0%)
+tos dist (last 5s): total=73  0x80=37(50.7%)  0x00=0(0.0%)  0x20=36(49.3%)
+tos dist (last 5s): total=61  0x80=25(41.0%)  0x00=0(0.0%)  0x20=36(59.0%)
+tos dist (last 5s): total=44  0x80=23(52.3%)  0x00=0(0.0%)  0x20=21(47.7%)
+tos dist (last 5s): total=51  0x80=23(45.1%)  0x00=0(0.0%)  0x20=28(54.9%)
+tos dist (last 5s): total=361  0x80=249(69.0%)  0x00=0(0.0%)  0x20=112(31.0%)
+tos dist (last 5s): total=398  0x80=278(69.8%)  0x00=0(0.0%)  0x20=120(30.2%)
+tos dist (last 5s): total=391  0x80=273(69.8%)  0x00=0(0.0%)  0x20=118(30.2%)
+tos dist (last 5s): total=392  0x80=280(71.4%)  0x00=0(0.0%)  0x20=112(28.6%)
+tos dist (last 5s): total=78  0x80=58(74.4%)  0x00=0(0.0%)  0x20=20(25.6%)
+tos dist (last 5s): total=40  0x80=32(80.0%)  0x00=0(0.0%)  0x20=8(20.0%)
+tos dist (last 5s): total=48  0x80=35(72.9%)  0x00=0(0.0%)  0x20=13(27.1%)
+tos dist (last 5s): total=41  0x80=28(68.3%)  0x00=0(0.0%)  0x20=13(31.7%)
+tos dist (last 5s): total=49  0x80=32(65.3%)  0x00=0(0.0%)  0x20=17(34.7%)
+tos dist (last 5s): total=70  0x80=51(72.9%)  0x00=0(0.0%)  0x20=19(27.1%)
+tos dist (last 5s): total=63  0x80=50(79.4%)  0x00=0(0.0%)  0x20=13(20.6%)
+tos dist (last 5s): total=78  0x80=60(76.9%)  0x00=0(0.0%)  0x20=18(23.1%)
+tos dist (last 5s): total=63  0x80=49(77.8%)  0x00=0(0.0%)  0x20=14(22.2%)
+tos dist (last 5s): total=45  0x80=35(77.8%)  0x00=0(0.0%)  0x20=10(22.2%)
+tos dist (last 5s): total=55  0x80=41(74.5%)  0x00=0(0.0%)  0x20=14(25.5%)
+tos dist (last 5s): total=53  0x80=40(75.5%)  0x00=0(0.0%)  0x20=13(24.5%)
+
+```
